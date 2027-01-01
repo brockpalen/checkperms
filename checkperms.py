@@ -201,7 +201,9 @@ def posix_or_acl(st, fullpath, fix_list=None):
 ####  MAIN  ####
 if __name__ == "__main__":
     # check that option given is a directory
-    path = Path(args.path)
+    # absolute because the cd below would break relative paths.  Not resolve() so
+    # symlinks are logged as the admin gave them
+    path = Path(os.path.abspath(args.path))
     if not path.is_dir():
         logger.critical(f"{path} is not a directory exiting")
         sys.exit(-2)
