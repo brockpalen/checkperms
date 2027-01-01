@@ -218,6 +218,15 @@ if __name__ == "__main__":
         logger.debug(f"Checking: {fullpath}")
 
         try:
+            # The trailing slash matters: stat() on an autofs mount point that isn't
+            # mounted yet does not trigger the mount, and returns the mode of the
+            # autofs placeholder directory instead of the real export.  Path()
+            # strips trailing slashes so this must be passed as a string.
+            # Must also run before anything that can raise PermissionError, or the
+            # handler below would log the previous directory's permissions.
+            st = os.stat(f"{fullpath}/")
+            logger.debug(st)
+
             # check if we allow users to opt out of the check
             if args.user_accepts_risk:
                 accept = fullpath / "accept_risk"
@@ -229,10 +238,6 @@ if __name__ == "__main__":
                     continue
                 else:
                     logger.debug(f"{accept} not found further checks will be processed")
-
-            # grab metadata on the path for permissions
-            st = os.stat(fullpath)
-            logger.debug(st)
 
             # try and list items in the directory if not it will raise an PermissionError
             items = os.listdir(fullpath)
