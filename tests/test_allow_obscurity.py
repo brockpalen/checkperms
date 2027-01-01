@@ -39,3 +39,28 @@ def test_allow_obscurity_still_reports_writable(tmp_path, mode, expect_error):
 
     assert result.returncode == 0, result.stderr
     assert (f"AUTOFS_PERMISSION_ERROR: {directory}" in result.stderr) == expect_error
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses permission checks")
+def test_relative_scan_path_still_reports_writable(tmp_path):
+    """The write check must look in the right place when the scan path is relative.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    directory = tmp_path / "scan" / "lab"
+    directory.mkdir(parents=True)
+    directory.chmod(0o300)
+
+    try:
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--debug", "--allow-obscurity", "scan"],
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+            cwd=str(tmp_path),
+        )
+    finally:
+        directory.chmod(0o700)
+
+    assert result.returncode == 0, result.stderr
+    assert f"AUTOFS_PERMISSION_ERROR: {directory}" in result.stderr
