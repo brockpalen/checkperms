@@ -98,7 +98,7 @@ parser.add_argument(
 )
 parser.add_argument(
     "--allow-obscurity",
-    help="Don't raise ERROR when using posix execute bit to allow access but not list folders eg o+x but o-r",
+    help="Don't raise ERROR when using posix execute bit to allow access but not list folders eg o+x but o-r. Folders that are also writable still raise ERROR",
     action="store_true",
 )
 
@@ -263,7 +263,13 @@ if __name__ == "__main__":
             try:
                 with cd(fullpath):
                     # if we are here we could cd into the folder but not list it's contents
-                    if not args.allow_obscurity:
+                    # Write plus execute is never just obscurity.  Without listing the folder
+                    # any user can add files, and unless the sticky bit is set delete or
+                    # replace entries whose names they know or guess (eg swap a script a
+                    # lab member later runs), even if they cannot write to the file itself.
+                    # os.access() asks the kernel/file server rather than reading mode bits
+                    # so write granted to this account by an ACL is caught too.
+                    if not args.allow_obscurity or os.access(fullpath, os.W_OK):
                         posix_issue(st, fullpath, fix_list)
             except PermissionError:
 

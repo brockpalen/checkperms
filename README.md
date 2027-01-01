@@ -61,6 +61,16 @@ user has access to data in the folder even if they can't list it.
 To disable treating the ability to `cd` but not list it's contents as an error
 pass `--allow-obscurity`
 
+Folders that are also writable (eg `drwxrws-wx`) are still an error with
+`--allow-obscurity`. Any user can add files to them and, unless the sticky bit
+is set, delete or replace files whose names they know or can guess, even files
+they have no permission to write to. Replacing a script that a lab member later
+runs would run the attacker's code as that lab member.
+
+Write access is tested as the account running the scan, so access given by an
+ACL is found only if the ACL applies to that account. An ACL entry for some other
+user or group is not detected.
+
 ```
 checkperms --debug /home
 
