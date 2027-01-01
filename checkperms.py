@@ -7,6 +7,7 @@ import argparse
 import logging
 import logging.handlers
 import os
+import shlex
 import stat
 import sys
 from pathlib import Path
@@ -160,7 +161,8 @@ def posix_issue(st, fullpath, fix_list=None):
     logger.error(f"{fullpath} Permissions: {stat.filemode(st.st_mode)}")
     if fix_list:
         with open(fix_list, "a+") as fl:
-            fl.write(f"chmod o-rwx {str(fullpath)}\n")
+            # quoted because root runs this file and users may be able to pick the name
+            fl.write(f"chmod o-rwx {shlex.quote(str(fullpath))}\n")
 
 
 def in_ignore_list(mount, ignore=False):
