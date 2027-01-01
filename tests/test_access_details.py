@@ -2,6 +2,7 @@
 
 import os
 import runpy
+import shutil
 import stat
 import subprocess
 import sys
@@ -132,38 +133,113 @@ def test_find_mount_without_proc(script, tmp_path):
     assert script.find_mount("/nfs/lab", tmp_path / "missing") is None
 
 
-@pytest.mark.parametrize(
-    "filesystem_type, path, expected",
-    [
-        ("nfs4", "/nfs/lab", 'inspect="nfs4_getfacl /nfs/lab/"'),
-        ("nfs", "/nfs/lab", 'inspect="getfacl /nfs/lab/"'),
-        ("gpfs", "/gpfs/lab", 'inspect="mmgetacl /gpfs/lab/"'),
-        ("afs", "/afs/lab", 'inspect="fs listacl /afs/lab/"'),
-        ("nfs4", "/nfs/my lab", "inspect=\"nfs4_getfacl '/nfs/my lab/'\""),
-        ("unheard-of", "/nfs/lab", None),
-    ],
-)
-def test_inspect_command(script, monkeypatch, filesystem_type, path, expected):
-    """The command suits the filesystem, and is left out if it is unknown.
+NFS4_ACL = """# file: /nfs/lab/
+A:fdg:othergroup@example.edu:rxtncy
+A:fdi:OWNER@:rwaDdxtTnNcCoy
+A::OWNER@:rwaDxtTnNcCy
+"""
+
+
+@pytest.fixture
+def acl_tool(tmp_path, monkeypatch):
+    """Put a fake nfs4_getfacl first on the PATH.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        monkeypatch: Pytest fixture used to change the PATH.
+
+    Returns:
+        Function that takes the shell script body for the tool.
+    """
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+
+    def install(body):
+        """Write the fake tool.
+
+        Args:
+            body: Shell script body.
+        """
+        tool = tmp_path / "nfs4_getfacl"
+        tool.write_text(f"#!/bin/sh\n{body}\n")
+        tool.chmod(0o755)
+
+    return install
+
+
+def test_read_acl_skips_header_and_inherit_only_entries(script, acl_tool):
+    """Only entries that apply to the directory itself are returned.
 
     Args:
         script: Loaded script functions.
-        monkeypatch: Pytest fixture used to fake the mount.
-        filesystem_type: Filesystem type the path is on.
-        path: Path being reported.
-        expected: Expected inspect field, or None if there should not be one.
+        acl_tool: Installs a fake nfs4_getfacl.
     """
-    monkeypatch.setitem(
-        script.access_details.__globals__,
-        "find_mount",
-        lambda fullpath: (filesystem_type, "source"),
+    acl_tool(f"cat <<'END'\n{NFS4_ACL}\nEND")
+    assert script.read_acl("/nfs/lab", "nfs4") == (
+        "A:fdg:othergroup@example.edu:rxtncy,A::OWNER@:rwaDxtTnNcCy"
     )
-    details = script.access_details(os.stat("/"), path, os.R_OK)
-    assert f"fs={filesystem_type} source=source" in details
-    if expected:
-        assert details.endswith(expected)
-    else:
-        assert "inspect" not in details
+
+
+@pytest.mark.parametrize("body", ["echo A::x:r; exit 1", "exec sleep 5", "exit 0"])
+def test_read_acl_failure_is_not_an_error(script, acl_tool, monkeypatch, body):
+    """A tool that fails, hangs or prints nothing gives no ACL.
+
+    Args:
+        script: Loaded script functions.
+        acl_tool: Installs a fake nfs4_getfacl.
+        monkeypatch: Pytest fixture used to shorten the timeout.
+        body: Shell script body of the fake tool.
+    """
+    monkeypatch.setitem(script.read_acl.__globals__, "ACL_TIMEOUT_SECONDS", 0.5)
+    acl_tool(body)
+    assert script.read_acl("/nfs/lab", "nfs4") is None
+
+
+def test_read_acl_without_a_tool(script, monkeypatch):
+    """A missing tool or unknown filesystem gives no ACL.
+
+    Args:
+        script: Loaded script functions.
+        monkeypatch: Pytest fixture used to empty the PATH.
+    """
+    monkeypatch.setenv("PATH", "/nonexistent")
+    assert script.read_acl("/nfs/lab", "nfs4") is None
+    assert script.read_acl("/nfs/lab", "unheard-of") is None
+
+
+@pytest.mark.skipif(not shutil.which("getfacl"), reason="getfacl is not installed")
+def test_read_acl_with_real_getfacl(script, tmp_path):
+    """The options passed to getfacl work and give plain entries.
+
+    Args:
+        script: Loaded script functions.
+        tmp_path: Pytest temporary directory.
+    """
+    tmp_path.chmod(0o750)
+    assert script.read_acl(tmp_path, "ext4") == "user::rwx,group::r-x,other::---"
+
+
+@pytest.mark.parametrize(
+    "reason, expected",
+    [
+        ("acl-or-storage", ' source=source acl="entries"'),
+        ("group(lab)", " source=source"),
+    ],
+)
+def test_acl_is_only_logged_when_unexplained(script, monkeypatch, reason, expected):
+    """Messages stay short when owner or group explain the access.
+
+    Args:
+        script: Loaded script functions.
+        monkeypatch: Pytest fixture used to fake the lookups.
+        reason: Reason found for the access.
+        expected: Expected end of the details.
+    """
+    script_globals = script.access_details.__globals__
+    monkeypatch.setitem(script_globals, "access_reason", lambda *_: reason)
+    monkeypatch.setitem(script_globals, "find_mount", lambda _: ("nfs4", "source"))
+    monkeypatch.setitem(script_globals, "read_acl", lambda *_: "entries")
+    details = script.access_details(None, "/nfs/lab", os.R_OK)
+    assert details == f"reason={reason} fs=nfs4{expected}"
 
 
 def test_message_keeps_wording_and_adds_reason(tmp_path):

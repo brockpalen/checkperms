@@ -25,22 +25,26 @@ If checkperms can get into a directory that has no world permission bits set, it
 adds what it can work out to the end of the message:
 
 ```
-checkperms AUTOFS_PERMISSION_ERROR: /nfs/autofs/lab allowed access without posix permisions: drwxrws--- reason=group(labgroup) fs=nfs4 source=server:/export/lab inspect="nfs4_getfacl /nfs/autofs/lab/"
+checkperms AUTOFS_PERMISSION_ERROR: /nfs/autofs/lab allowed access without posix permisions: drwxrws--- reason=acl-or-storage fs=nfs4 source=server:/export/lab acl="A:g:othergroup@example.edu:rxtncy,A::OWNER@:rwaDxtTnNcCy,A::GROUP@:rwaDxtTnNcy"
 ```
 
 | Field | Meaning |
 |---|---|
 | `reason` | `owner` or `group(<name>)` if the account running the scan is the owner or in the group, otherwise `acl-or-storage` |
 | `fs`, `source` | Filesystem type and where it is mounted from |
-| `inspect` | Command to look at the ACL, for filesystem types checkperms knows about |
+| `acl` | ACL entries for the directory. Only for `acl-or-storage`, and left out if they can't be read |
 
 * `reason` is the first of owner, group, then `acl-or-storage` that fits the
-  permission bits. ACLs are not read, so it is the likely cause and not proof. With a
-  POSIX ACL the group bits shown are the ACL mask, not what the group itself has.
+  permission bits. It does not take the ACL into account, so it is the likely
+  cause and not proof. With a POSIX ACL the group bits shown are the ACL mask, not what the group itself has.
 * Only access for the account running the scan is checked. Run it as an account with
   no special group memberships.
 * On storage with its own permission model, such as multi-protocol NFS/SMB, the ACL
   shown to the client may be an approximation. Check on the storage side.
+* `acl` needs `nfs4_getfacl` (NFSv4) or `getfacl` (NFSv3, ext4, xfs) installed. It lists
+  every entry, not just the one that gave access. NFSv4 entries that only apply to new
+  files are left out. For other filesystems look by hand, eg `mmgetacl` for GPFS or
+  `fs listacl` for AFS.
 * On NFSv3 `getfacl` may show nothing even though the server enforces an ACL.
 
 ## Usage
@@ -118,6 +122,9 @@ chmod o-rwx <path>
 ```
 
 Paths are quoted if needed, so run the file with a shell, eg `sh /var/spool/fix-list`.
+
+On some storage `chmod` can rewrite or remove an ACL. Before running the list on
+directories with ACLs, save the ACL and try it on a test directory first.
 
 Access that is not from `other` permissions, such as an ACL, only gets a comment for
 now. What to do about these is being discussed in https://github.com/brockpalen/checkperms/issues/7

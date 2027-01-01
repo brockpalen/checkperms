@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -18,16 +19,15 @@ from pathlib import Path
 # Discussion of what --fix-list should do when access is not from world permissions
 ACL_FIX_ISSUE = "https://github.com/brockpalen/checkperms/issues/7"
 
-# Commands that show the ACL for a filesystem type as named in /proc/self/mountinfo
-INSPECT_COMMANDS = {
-    "nfs4": "nfs4_getfacl",
-    "nfs": "getfacl",
-    "ext4": "getfacl",
-    "xfs": "getfacl",
-    "lustre": "getfacl",
-    "gpfs": "mmgetacl",
-    "afs": "fs listacl",
+# Commands that print the ACL for a filesystem type as named in /proc/self/mountinfo
+# getfacl: access entries only, without header or effective rights comments
+ACL_COMMANDS = {
+    "nfs4": ["nfs4_getfacl"],
+    "nfs": ["getfacl", "-acpE"],
+    "ext4": ["getfacl", "-acpE"],
+    "xfs": ["getfacl", "-acpE"],
 }
+ACL_TIMEOUT_SECONDS = 10
 
 
 # Custom Log Formater
@@ -265,6 +265,45 @@ def find_mount(fullpath, mountinfo="/proc/self/mountinfo"):
     return found
 
 
+def read_acl(fullpath, filesystem_type):
+    """Read the ACL entries that apply to a directory.
+
+    Args:
+        fullpath: Directory to read.
+        filesystem_type: Filesystem type as named in /proc/self/mountinfo.
+
+    Returns:
+        Comma separated ACL entries, or None if they can't be read.
+    """
+    command = ACL_COMMANDS.get(filesystem_type)
+    if not command:
+        return None
+
+    try:
+        result = subprocess.run(
+            command + [f"{fullpath}/"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
+            timeout=ACL_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        # The ACL is only extra detail, so a missing tool must not stop the scan
+        return None
+    if result.returncode != 0:
+        return None
+
+    entries = [
+        line for line in result.stdout.splitlines() if line and not line.startswith("#")
+    ]
+    if filesystem_type == "nfs4":
+        # type:flags:who:permissions, where flag i means the entry is only a template
+        # for new files and does not apply to the directory itself
+        entries = [entry for entry in entries if not re.match(r"[^:]*:[^:]*i", entry)]
+    return ",".join(entries) or None
+
+
 def access_details(st, fullpath, access):
     """Describe why access was possible and where an admin should look next.
 
@@ -276,15 +315,16 @@ def access_details(st, fullpath, access):
     Returns:
         Space separated key=value fields for the log message.
     """
-    details = f"reason={access_reason(st, access)}"
+    reason = access_reason(st, access)
+    details = f"reason={reason}"
     mount = find_mount(fullpath)
     if mount:
         filesystem_type, source = mount
         details += f" fs={filesystem_type} source={source}"
-        command = INSPECT_COMMANDS.get(filesystem_type)
-        if command:
-            # trailing slash so the command triggers the automount if it has expired
-            details += f' inspect="{command} {shlex.quote(f"{fullpath}/")}"'
+        # owner or group already explain the access, so keep those messages short
+        acl = read_acl(fullpath, filesystem_type) if reason == "acl-or-storage" else None
+        if acl:
+            details += f' acl="{acl}"'
     return details
 
 
