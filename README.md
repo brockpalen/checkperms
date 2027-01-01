@@ -32,7 +32,7 @@ checkperms AUTOFS_PERMISSION_ERROR: /nfs/autofs/lab allowed access without posix
 |---|---|
 | `reason` | `owner` or `group(<name>)` if the account running the scan is the owner or in the group, otherwise `acl-or-storage` |
 | `fs`, `source` | Filesystem type and where it is mounted from |
-| `acl` | ACL entries for the directory. Only for `acl-or-storage`, and left out if they can't be read |
+| `acl` | ACL entries for the directory, left out if they can't be read |
 
 * `reason` is the first of owner, group, then `acl-or-storage` that fits the
   permission bits. It does not take the ACL into account, so it is the likely

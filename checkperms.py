@@ -315,14 +315,13 @@ def access_details(st, fullpath, access):
     Returns:
         Space separated key=value fields for the log message.
     """
-    reason = access_reason(st, access)
-    details = f"reason={reason}"
+    details = f"reason={access_reason(st, access)}"
     mount = find_mount(fullpath)
     if mount:
         filesystem_type, source = mount
         details += f" fs={filesystem_type} source={source}"
-        # owner or group already explain the access, so keep those messages short
-        acl = read_acl(fullpath, filesystem_type) if reason == "acl-or-storage" else None
+        # shown whatever the reason, as it can also let in groups the mode doesn't show
+        acl = read_acl(fullpath, filesystem_type)
         if acl:
             details += f' acl="{acl}"'
     return details

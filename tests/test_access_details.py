@@ -219,27 +219,23 @@ def test_read_acl_with_real_getfacl(script, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "reason, expected",
-    [
-        ("acl-or-storage", ' source=source acl="entries"'),
-        ("group(lab)", " source=source"),
-    ],
+    "acl, expected", [("entries", ' acl="entries"'), (None, "")], ids=["acl", "no_acl"]
 )
-def test_acl_is_only_logged_when_unexplained(script, monkeypatch, reason, expected):
-    """Messages stay short when owner or group explain the access.
+def test_acl_is_logged_when_readable(script, monkeypatch, acl, expected):
+    """The ACL is added even if the group explains the access.
 
     Args:
         script: Loaded script functions.
         monkeypatch: Pytest fixture used to fake the lookups.
-        reason: Reason found for the access.
+        acl: ACL entries read from the directory.
         expected: Expected end of the details.
     """
     script_globals = script.access_details.__globals__
-    monkeypatch.setitem(script_globals, "access_reason", lambda *_: reason)
+    monkeypatch.setitem(script_globals, "access_reason", lambda *_: "group(lab)")
     monkeypatch.setitem(script_globals, "find_mount", lambda _: ("nfs4", "source"))
-    monkeypatch.setitem(script_globals, "read_acl", lambda *_: "entries")
+    monkeypatch.setitem(script_globals, "read_acl", lambda *_: acl)
     details = script.access_details(None, "/nfs/lab", os.R_OK)
-    assert details == f"reason={reason} fs=nfs4{expected}"
+    assert details == f"reason=group(lab) fs=nfs4 source=source{expected}"
 
 
 def test_message_keeps_wording_and_adds_reason(tmp_path):
