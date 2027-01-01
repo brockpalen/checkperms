@@ -4,12 +4,27 @@
 # brockp@umich.edu
 
 import argparse
+import grp
 import logging
 import logging.handlers
 import os
+import re
+import shlex
 import stat
 import sys
 from pathlib import Path
+
+
+# Commands that show the ACL for a filesystem type as named in /proc/self/mountinfo
+INSPECT_COMMANDS = {
+    "nfs4": "nfs4_getfacl",
+    "nfs": "getfacl",
+    "ext4": "getfacl",
+    "xfs": "getfacl",
+    "lustre": "getfacl",
+    "gpfs": "mmgetacl",
+    "afs": "fs listacl",
+}
 
 
 # Custom Log Formater
@@ -177,29 +192,123 @@ def in_ignore_list(mount, ignore=False):
         return False
 
 
-def posix_or_acl(st, fullpath, fix_list=None):
-    """Check if permissions was granted by open Unix/POSIX permisions or some other reason
+def access_reason(st, access):
+    """Find the likely reason this account has access without world permissions.
 
-    Params:
-        st: stat  os.stat object
-        fullpath: (path)  Path being checked
-        fix_list: (path) Default: False,  write to path if --fix-list given
+    Args:
+        st: os.stat_result of the directory.
+        access: Access that was granted, one of os.R_OK, os.W_OK or os.X_OK.
+
+    Returns:
+        "owner", "group(<name>)", or "acl-or-storage" if neither explains it.
+    """
+    # os.R_OK, W_OK and X_OK have the same values as the rwx bits of a mode
+    if st.st_uid == os.geteuid() and (st.st_mode >> 6) & access:
+        return "owner"
+
+    if st.st_gid in {os.getegid(), *os.getgroups()} and (st.st_mode >> 3) & access:
+        try:
+            group_name = grp.getgrgid(st.st_gid).gr_name
+        except KeyError:
+            group_name = st.st_gid
+        return f"group({group_name})"
+
+    return "acl-or-storage"
+
+
+def find_mount(fullpath, mountinfo="/proc/self/mountinfo"):
+    """Find the filesystem a path is on.
+
+    Args:
+        fullpath: Path to look up. Must already be mounted if it is automounted.
+        mountinfo: File to read mounts from, in the format described in proc(5).
+
+    Returns:
+        Tuple of filesystem type and source, eg ("nfs4", "server:/export"), or None
+        if it can't be determined.
+    """
+
+    def unescape(field):
+        """Decode the octal escapes used for spaces and similar characters.
+
+        Args:
+            field: Field as written in mountinfo.
+
+        Returns:
+            The decoded field.
+        """
+        return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), field)
+
+    real_path = os.path.realpath(fullpath)
+    best_mount_point = ""
+    found = None
+    try:
+        with open(mountinfo, encoding="utf-8", errors="replace") as mounts:
+            for line in mounts:
+                mount_fields, _, filesystem_fields = line.partition(" - ")
+                mount_point = unescape(mount_fields.split()[4])
+                # >= because a later mount covers an earlier one at the same place,
+                # eg the NFS mount on top of its autofs entry
+                if os.path.commonpath([mount_point, real_path]) == mount_point and len(
+                    mount_point
+                ) >= len(best_mount_point):
+                    best_mount_point = mount_point
+                    filesystem_type, source = filesystem_fields.split()[:2]
+                    found = (filesystem_type, unescape(source))
+    except OSError:
+        return None
+    return found
+
+
+def access_details(st, fullpath, access):
+    """Describe why access was possible and where an admin should look next.
+
+    Args:
+        st: os.stat_result of the directory.
+        fullpath: Path being checked.
+        access: Access that was granted, one of os.R_OK, os.W_OK or os.X_OK.
+
+    Returns:
+        Space separated key=value fields for the log message.
+    """
+    details = f"reason={access_reason(st, access)}"
+    mount = find_mount(fullpath)
+    if mount:
+        filesystem_type, source = mount
+        details += f" fs={filesystem_type} source={source}"
+        command = INSPECT_COMMANDS.get(filesystem_type)
+        if command:
+            # trailing slash so the command triggers the automount if it has expired
+            details += f' inspect="{command} {shlex.quote(f"{fullpath}/")}"'
+    return details
+
+
+def posix_or_acl(st, fullpath, access, fix_list=None):
+    """Log whether access came from world permissions or some other reason.
+
+    Args:
+        st: os.stat_result of the directory.
+        fullpath: Path being checked.
+        access: Access that was granted, one of os.R_OK, os.W_OK or os.X_OK.
+        fix_list: Path to write fixes to if --fix-list was given.
     """
     if any_world_access(st):
         posix_issue(st, fullpath, fix_list)
     else:
-        #  only called after path was listed, so access is proven even if it is empty
-        #  means we were able to list path but did not have world permissions set
-        #  This means permissions are granted via ACL or other method than POSIX permissions eg AFS
+        #  only called after access was proven, so it was granted by ownership, group,
+        #  ACL or other method than world permissions eg AFS
         logger.error(
             f"{fullpath} allowed access without posix permisions: {stat.filemode(st.st_mode)}"
+            f" {access_details(st, fullpath, access)}"
         )
 
 
 ####  MAIN  ####
 if __name__ == "__main__":
     # check that option given is a directory
-    path = Path(args.path)
+    # absolute because the cd below would break relative paths.  Not resolve() so
+    # symlinks are logged as the admin gave them
+    path = Path(os.path.abspath(args.path))
     if not path.is_dir():
         logger.critical(f"{path} is not a directory exiting")
         sys.exit(-2)
@@ -252,7 +361,7 @@ if __name__ == "__main__":
 
             # If here we can list what's in the directory AND it's not in the ingore list
             # why can we and log it
-            posix_or_acl(st, fullpath, fix_list=fix_list)
+            posix_or_acl(st, fullpath, os.R_OK, fix_list)
 
         except PermissionError:
             # GOOD we cannot access this path
@@ -270,7 +379,7 @@ if __name__ == "__main__":
                     # os.access() asks the kernel/file server rather than reading mode bits
                     # so write granted to this account by an ACL is caught too.
                     if not args.allow_obscurity or os.access(fullpath, os.W_OK):
-                        posix_issue(st, fullpath, fix_list)
+                        posix_or_acl(st, fullpath, os.X_OK, fix_list)
             except PermissionError:
 
                 # Check is there is trailing write access even if no read (r) or execute/traverse (x) permissions
@@ -279,7 +388,7 @@ if __name__ == "__main__":
                     logger.error(
                         f"{fullpath} has write permissions but does not allow read (r) or execute/traverse (x) treating as error"
                     )
-                    posix_issue(st, fullpath, fix_list)
+                    posix_or_acl(st, fullpath, os.W_OK, fix_list)
 
                 # expected to have permission issue again let slide cannot cd into location
                 pass

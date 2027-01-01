@@ -1,0 +1,211 @@
+"""Tests for explaining access that is not from the world permission bits."""
+
+import os
+import runpy
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "checkperms.py"
+NOT_ROOT = pytest.mark.skipif(
+    os.geteuid() == 0, reason="root bypasses permission checks"
+)
+OTHER_ID = 987654
+
+MOUNTINFO = r"""1 0 8:1 / / rw - ext4 /dev/sda1 rw
+2 1 0:30 / /nfs/lab rw - autofs /etc/auto.nfs rw
+3 2 0:31 / /nfs/lab rw shared:5 - nfs4 server:/export/lab rw
+4 3 0:32 / /nfs/lab/nested rw - nfs other:/nested rw
+5 1 0:33 / /nfs/my\040lab rw - nfs4 server:/export/my\040lab rw
+"""
+
+
+@pytest.fixture
+def script(monkeypatch):
+    """Load the script's functions without running a scan.
+
+    Args:
+        monkeypatch: Pytest fixture used to set the command line.
+
+    Returns:
+        Namespace holding the script's globals.
+    """
+    # the script parses arguments on import, and --debug keeps it out of syslog
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--debug", "/"])
+    return SimpleNamespace(**runpy.run_path(str(SCRIPT), run_name="checkperms"))
+
+
+def run_scan(*arguments, cwd=None):
+    """Run checkperms and return what it logged.
+
+    Args:
+        *arguments: Command line arguments after --debug.
+        cwd: Directory to run from.
+
+    Returns:
+        The log output.
+    """
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--debug", *map(str, arguments)],
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+        cwd=cwd,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stderr
+
+
+@pytest.mark.parametrize(
+    "is_owner, in_group, mode, expected",
+    [
+        (True, True, 0o770, "owner"),
+        (False, True, 0o770, f"group({OTHER_ID})"),
+        (False, False, 0o770, "acl-or-storage"),
+        (False, True, 0o710, "acl-or-storage"),
+        (True, False, 0o070, "acl-or-storage"),
+    ],
+    ids=["owner", "group", "neither", "group_without_read", "owner_without_read"],
+)
+def test_access_reason(script, monkeypatch, is_owner, in_group, mode, expected):
+    """Owner and group are only blamed if they match and grant the access.
+
+    Args:
+        script: Loaded script functions.
+        monkeypatch: Pytest fixture used to set group membership.
+        is_owner: Whether the scanning account owns the directory.
+        in_group: Whether the scanning account is in the directory's group.
+        mode: Permission bits of the directory.
+        expected: Expected reason.
+    """
+    monkeypatch.setattr(os, "getgroups", lambda: [OTHER_ID] if in_group else [])
+    status = SimpleNamespace(
+        st_uid=os.geteuid() if is_owner else OTHER_ID,
+        st_gid=OTHER_ID,
+        st_mode=stat.S_IFDIR | mode,
+    )
+    assert script.access_reason(status, os.R_OK) == expected
+
+
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("/nfs/lab", ("nfs4", "server:/export/lab")),
+        ("/nfs/lab/nested/data", ("nfs", "other:/nested")),
+        ("/nfs/lab2", ("ext4", "/dev/sda1")),
+        ("/nfs/my lab", ("nfs4", "server:/export/my lab")),
+    ],
+    ids=["over_autofs", "nested", "similar_prefix", "escaped_space"],
+)
+def test_find_mount(script, tmp_path, path, expected):
+    """The most specific, most recent mount is returned.
+
+    Args:
+        script: Loaded script functions.
+        tmp_path: Pytest temporary directory.
+        path: Path to look up.
+        expected: Expected filesystem type and source.
+    """
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text(MOUNTINFO)
+    assert script.find_mount(path, mountinfo) == expected
+
+
+def test_find_mount_without_proc(script, tmp_path):
+    """A missing mountinfo file is not an error.
+
+    Args:
+        script: Loaded script functions.
+        tmp_path: Pytest temporary directory.
+    """
+    assert script.find_mount("/nfs/lab", tmp_path / "missing") is None
+
+
+@pytest.mark.parametrize(
+    "filesystem_type, path, expected",
+    [
+        ("nfs4", "/nfs/lab", 'inspect="nfs4_getfacl /nfs/lab/"'),
+        ("nfs", "/nfs/lab", 'inspect="getfacl /nfs/lab/"'),
+        ("gpfs", "/gpfs/lab", 'inspect="mmgetacl /gpfs/lab/"'),
+        ("afs", "/afs/lab", 'inspect="fs listacl /afs/lab/"'),
+        ("nfs4", "/nfs/my lab", "inspect=\"nfs4_getfacl '/nfs/my lab/'\""),
+        ("unheard-of", "/nfs/lab", None),
+    ],
+)
+def test_inspect_command(script, monkeypatch, filesystem_type, path, expected):
+    """The command suits the filesystem, and is left out if it is unknown.
+
+    Args:
+        script: Loaded script functions.
+        monkeypatch: Pytest fixture used to fake the mount.
+        filesystem_type: Filesystem type the path is on.
+        path: Path being reported.
+        expected: Expected inspect field, or None if there should not be one.
+    """
+    monkeypatch.setitem(
+        script.access_details.__globals__,
+        "find_mount",
+        lambda fullpath: (filesystem_type, "source"),
+    )
+    details = script.access_details(os.stat("/"), path, os.R_OK)
+    assert f"fs={filesystem_type} source=source" in details
+    if expected:
+        assert details.endswith(expected)
+    else:
+        assert "inspect" not in details
+
+
+def test_message_keeps_wording_and_adds_reason(tmp_path):
+    """New fields go after the existing text so log patterns keep working.
+
+    Args:
+        tmp_path: Pytest temporary directory to scan.
+    """
+    directory = tmp_path / "lab"
+    directory.mkdir()
+    directory.chmod(0o700)
+    assert (
+        f"AUTOFS_PERMISSION_ERROR: {directory} allowed access without posix "
+        "permisions: drwx------ reason=owner"
+    ) in run_scan(tmp_path)
+
+
+@NOT_ROOT
+@pytest.mark.parametrize("mode", [0o100, 0o200], ids=["execute_only", "write_only"])
+def test_no_chmod_fix_without_world_bits(tmp_path, mode):
+    """chmod o-rwx can't fix access that did not come from world bits.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        mode: Permission bits of the directory.
+    """
+    directory = tmp_path / "scan" / "lab"
+    directory.mkdir(parents=True)
+    fix_list = tmp_path / "fix-list"
+    directory.chmod(mode)
+    try:
+        output = run_scan("--fix-list", fix_list, directory.parent)
+    finally:
+        directory.chmod(0o700)
+    assert "reason=owner" in output
+    assert not fix_list.exists()
+
+
+@NOT_ROOT
+def test_allow_obscurity_with_relative_path(tmp_path):
+    """A writable directory is reported when the scan path is relative.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+    """
+    directory = tmp_path / "scan" / "lab"
+    directory.mkdir(parents=True)
+    directory.chmod(0o300)
+    try:
+        output = run_scan("--allow-obscurity", "scan", cwd=tmp_path)
+    finally:
+        directory.chmod(0o700)
+    assert f"AUTOFS_PERMISSION_ERROR: {directory}" in output

@@ -19,6 +19,28 @@ Aug 27 22:08:58 gl-build journal: checkperms AUTOFS_PERMISSION_INFO: /nfs/autofs
 Aug 27 22:11:43 gl-build journal: checkperms AUTOFS_PERMISSION_WARNING: /nfs/autofs/brokenexport Not exported but in autofs config or server not responding
 ```
 
+## Access without world permissions
+
+If checkperms can get into a directory that has no world permission bits set, it
+adds what it can work out to the end of the message:
+
+```
+checkperms AUTOFS_PERMISSION_ERROR: /nfs/autofs/lab allowed access without posix permisions: drwxrws--- reason=group(labgroup) fs=nfs4 source=server:/export/lab inspect="nfs4_getfacl /nfs/autofs/lab/"
+```
+
+| Field | Meaning |
+|---|---|
+| `reason` | `owner` or `group(<name>)` if the account running the scan is the owner or in the group, otherwise `acl-or-storage` |
+| `fs`, `source` | Filesystem type and where it is mounted from |
+| `inspect` | Command to look at the ACL, for filesystem types checkperms knows about |
+
+* `reason` is the likely cause. There can be an ACL as well.
+* Only access for the account running the scan is checked. Run it as an account with
+  no special group memberships.
+* On storage with its own permission model, such as multi-protocol NFS/SMB, the ACL
+  shown to the client may be an approximation. Check on the storage side.
+* On NFSv3 `getfacl` may show nothing even though the server enforces an ACL.
+
 ## Usage
 
 
