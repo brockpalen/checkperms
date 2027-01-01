@@ -93,6 +93,8 @@ python3 checkperms.py --fix-list /var/spool/fix-list /nfs/autofs
 chmod o-rwx <path>
 ```
 
+Paths are quoted if needed, so run the file with a shell, eg `sh /var/spool/fix-list`.
+
 This only saves for paths that can step into because of `other` permissions.  This is mostly used to follow up with a script to `chmod` automatically.
 
 
