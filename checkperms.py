@@ -187,8 +187,9 @@ def posix_or_acl(st, fullpath, fix_list=None):
     """
     if any_world_access(st):
         posix_issue(st, fullpath, fix_list)
-    elif items:
-        #  means we were able to list items in path but did not have world permissions set
+    else:
+        #  only called after path was listed, so access is proven even if it is empty
+        #  means we were able to list path but did not have world permissions set
         #  This means permissions are granted via ACL or other method than POSIX permissions eg AFS
         logger.error(
             f"{fullpath} allowed access without posix permisions: {stat.filemode(st.st_mode)}"
