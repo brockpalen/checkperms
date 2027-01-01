@@ -34,7 +34,9 @@ checkperms AUTOFS_PERMISSION_ERROR: /nfs/autofs/lab allowed access without posix
 | `fs`, `source` | Filesystem type and where it is mounted from |
 | `inspect` | Command to look at the ACL, for filesystem types checkperms knows about |
 
-* `reason` is the likely cause. There can be an ACL as well.
+* `reason` is the first of owner, group, then `acl-or-storage` that fits the
+  permission bits. ACLs are not read, so it is the likely cause and not proof. With a
+  POSIX ACL the group bits shown are the ACL mask, not what the group itself has.
 * Only access for the account running the scan is checked. Run it as an account with
   no special group memberships.
 * On storage with its own permission model, such as multi-protocol NFS/SMB, the ACL

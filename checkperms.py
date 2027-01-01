@@ -207,8 +207,9 @@ def access_reason(st, access):
         "owner", "group(<name>)", or "acl-or-storage" if neither explains it.
     """
     # os.R_OK, W_OK and X_OK have the same values as the rwx bits of a mode
-    if st.st_uid == os.geteuid() and (st.st_mode >> 6) & access:
-        return "owner"
+    if st.st_uid == os.geteuid():
+        # only the owner bits apply to the owner, even if the group bits allow more
+        return "owner" if (st.st_mode >> 6) & access else "acl-or-storage"
 
     if st.st_gid in {os.getegid(), *os.getgroups()} and (st.st_mode >> 3) & access:
         try:

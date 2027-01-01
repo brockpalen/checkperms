@@ -67,8 +67,16 @@ def run_scan(*arguments, cwd=None):
         (False, False, 0o770, "acl-or-storage"),
         (False, True, 0o710, "acl-or-storage"),
         (True, False, 0o070, "acl-or-storage"),
+        (True, True, 0o070, "acl-or-storage"),
     ],
-    ids=["owner", "group", "neither", "group_without_read", "owner_without_read"],
+    ids=[
+        "owner",
+        "group",
+        "neither",
+        "group_without_read",
+        "owner_without_read",
+        "owner_without_read_but_group_has_it",
+    ],
 )
 def test_access_reason(script, monkeypatch, is_owner, in_group, mode, expected):
     """Owner and group are only blamed if they match and grant the access.
