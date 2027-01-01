@@ -115,7 +115,16 @@ python3 checkperms.py --fix-list /var/spool/fix-list /nfs/autofs
 chmod o-rwx <path>
 ```
 
-This only saves for paths that can step into because of `other` permissions.  This is mostly used to follow up with a script to `chmod` automatically.
+Paths are quoted if needed, so run the file with a shell, eg `sh /var/spool/fix-list`.
+
+Access that is not from `other` permissions, such as an ACL, only gets a comment for
+now. What to do about these is being discussed in https://github.com/brockpalen/checkperms/issues/7
+
+```
+# no automatic fix, access is not from world permissions reason=acl-or-storage see https://github.com/brockpalen/checkperms/issues/7: <path>
+```
+
+Commands are only saved for paths that can step into because of `other` permissions.  This is mostly used to follow up with a script to `chmod` automatically.
 
 
 ## Limitations

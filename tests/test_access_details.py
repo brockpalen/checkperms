@@ -174,8 +174,10 @@ def test_message_keeps_wording_and_adds_reason(tmp_path):
 
 
 @NOT_ROOT
-@pytest.mark.parametrize("mode", [0o100, 0o200], ids=["execute_only", "write_only"])
-def test_no_chmod_fix_without_world_bits(tmp_path, mode):
+@pytest.mark.parametrize(
+    "mode", [0o100, 0o200, 0o700], ids=["execute_only", "write_only", "listable"]
+)
+def test_fix_list_has_only_a_comment_without_world_bits(tmp_path, mode):
     """chmod o-rwx can't fix access that did not come from world bits.
 
     Args:
@@ -187,11 +189,59 @@ def test_no_chmod_fix_without_world_bits(tmp_path, mode):
     fix_list = tmp_path / "fix-list"
     directory.chmod(mode)
     try:
-        output = run_scan("--fix-list", fix_list, directory.parent)
+        run_scan("--fix-list", fix_list, directory.parent)
     finally:
         directory.chmod(0o700)
-    assert "reason=owner" in output
-    assert not fix_list.exists()
+    (line,) = fix_list.read_text().splitlines()
+    assert line.startswith("# no automatic fix")
+    assert "reason=owner" in line
+    assert line.endswith(f": {directory}")
+
+
+@NOT_ROOT
+@pytest.mark.parametrize("mode", [0o101, 0o705], ids=["execute_only", "listable"])
+def test_fix_list_has_plain_chmod_for_world_bits(tmp_path, mode):
+    """World access gets one chmod, unquoted when the path is ordinary.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        mode: Permission bits of the directory.
+    """
+    directory = tmp_path / "scan" / "lab"
+    directory.mkdir(parents=True)
+    fix_list = tmp_path / "fix-list"
+    directory.chmod(mode)
+    try:
+        run_scan("--fix-list", fix_list, directory.parent)
+    finally:
+        directory.chmod(0o700)
+    assert fix_list.read_text() == f"chmod o-rwx {directory}\n"
+
+
+@pytest.mark.parametrize("mode", [0o700, 0o705], ids=["comment", "chmod"])
+@pytest.mark.parametrize(
+    "name",
+    ["lab;touch injected", "lab\ntouch injected", "lab$(touch injected)", "l'ab"],
+    ids=["semicolon", "newline", "substitution", "single_quote"],
+)
+def test_fix_list_is_safe_to_run(tmp_path, name, mode):
+    """Running the list must never run a command hidden in a directory name.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        name: Hostile directory name.
+        mode: Permission bits of the directory.
+    """
+    directory = tmp_path / "scan" / name
+    directory.mkdir(parents=True)
+    directory.chmod(mode)
+    fix_list = tmp_path / "fix-list"
+    run_scan("--fix-list", fix_list, directory.parent)
+
+    subprocess.run(["sh", str(fix_list)], cwd=tmp_path, check=True)
+
+    assert not (tmp_path / "injected").exists()
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
 
 
 @NOT_ROOT

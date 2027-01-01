@@ -15,6 +15,9 @@ import sys
 from pathlib import Path
 
 
+# Discussion of what --fix-list should do when access is not from world permissions
+ACL_FIX_ISSUE = "https://github.com/brockpalen/checkperms/issues/7"
+
 # Commands that show the ACL for a filesystem type as named in /proc/self/mountinfo
 INSPECT_COMMANDS = {
     "nfs4": "nfs4_getfacl",
@@ -175,7 +178,8 @@ def posix_issue(st, fullpath, fix_list=None):
     logger.error(f"{fullpath} Permissions: {stat.filemode(st.st_mode)}")
     if fix_list:
         with open(fix_list, "a+") as fl:
-            fl.write(f"chmod o-rwx {str(fullpath)}\n")
+            # quoted because root runs this file and users may be able to pick the name
+            fl.write(f"chmod o-rwx {shlex.quote(str(fullpath))}\n")
 
 
 def in_ignore_list(mount, ignore=False):
@@ -301,6 +305,15 @@ def posix_or_acl(st, fullpath, access, fix_list=None):
             f"{fullpath} allowed access without posix permisions: {stat.filemode(st.st_mode)}"
             f" {access_details(st, fullpath, access)}"
         )
+        if fix_list:
+            comment = (
+                "# no automatic fix, access is not from world permissions "
+                f"reason={access_reason(st, access)} see {ACL_FIX_ISSUE}: {fullpath}"
+            )
+            with open(fix_list, "a+") as fl:
+                # escaped because a newline in the name would end the comment and root
+                # would run the rest of the name as a command
+                fl.write(comment.encode("unicode_escape").decode("ascii") + "\n")
 
 
 ####  MAIN  ####
